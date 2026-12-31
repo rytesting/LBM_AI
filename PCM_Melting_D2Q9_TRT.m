@@ -2,7 +2,6 @@ function result = PCM_Melting_D2Q9_TRT(options)
 simulationTimer = tic;
 % PCM_MELTING_D2Q9_TRT  Natural convection and melting in a square cavity.
 % Save this file on the MATLAB path. No toolboxes or input files are needed.
-%
 %   r = PCM_Melting_D2Q9_TRT();                         % live demonstration
 %   s = PCM_Melting_D2Q9_TRT(struct('Ra',0));           % Stefan check
 %   p = struct('lx',64,'showPlots',false,'FoEnd',0.20);
