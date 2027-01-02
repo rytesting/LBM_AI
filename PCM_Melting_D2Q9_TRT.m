@@ -1,5 +1,4 @@
-function result = PCM_Melting_D2Q9_TRT(options)
-simulationTimer = tic;
+function result = PCM_Melting_D2Q9_TRT(options, checkpoint)
 % PCM_MELTING_D2Q9_TRT  Natural convection and melting in a square cavity.
 % Save this file on the MATLAB path. No toolboxes or input files are needed.
 %   r = PCM_Melting_D2Q9_TRT();                         % live demonstration
@@ -8,6 +7,9 @@ simulationTimer = tic;
 %   r = PCM_Melting_D2Q9_TRT(p);                        % batch example
 %   plot(r.history.Fo,r.history.meanFl)
 %   imagesc(r.x,r.y,r.fl.'); axis xy equal tight; colorbar
+%   PCM_Sweep('Ra',[0 1e4 5e4]);                        % live comparison
+% PCM_Sweep supplies a second argument to compute one report at a time.
+% It handles the plots, snapshot collection and saving on the client.
 %
 % All cells start as stationary solid at Tcold. At Fo = 0 the left wall
 % steps to Thot. The right wall stays at Tcold. Top and bottom are insulated.
@@ -26,6 +28,8 @@ simulationTimer = tic;
 % bubble and natural-convection examples. See references at end of file.
 
 %% DOMAIN SETUP AND INPUTS
+simulationTimer = tic;
+oneReport = nargin == 2;
 % Edit the defaults here, or override individual fields in options.
 p.lx = 80;                 % cell centres per side, walls half a link away
 p.Ra = 5e4;                % zero disables buoyancy
@@ -41,6 +45,10 @@ p.showPlots = true;
 p.verbose = true;
 if nargin < 1, options = struct(); end
 p = checkInputs(p,options);
+if oneReport
+    p.showPlots = false;
+    p.verbose = false;
+end
 lx = p.lx; ly = lx; L = lx;
 x = ((1:lx)-0.5)/L;
 y = ((1:ly)-0.5)/L;
@@ -72,7 +80,7 @@ tauFm = 0.5 + (3/16)/(tauFp-0.5); % odd f mode for halfway bounce-back
 wFp = 1/tauFp; wFm = 1/tauFm;
 tauGm = 0.5 + alpha/cs2;          % odd g mode fixes thermal diffusivity
 wGm = 1/tauGm; wGp = 2-wGm;       % optimal TRT condition for the interface
-if min(tauFp,tauGm) < 0.525
+if (~oneReport || isempty(checkpoint)) && min(tauFp,tauGm) < 0.525
     warning('A transport relaxation time is near 0.5. Check resolution and stability.');
 end
 if p.verbose
@@ -108,11 +116,31 @@ names = {'Fo','meanFl','NuHot','NuCold','MaMax','solidSpeed','massErr', ...
          'energyErr','Qhot','Qcold','deltaH','stefanFront','frontError','tempRMSE'};
 for j = 1:numel(names), history.(names{j}) = nan(1,n); end
 history.step = samples;
-front = zeros(lx,ly,n);            % liquid fraction snapshots for contours
-Tsnap = zeros(lx,ly,n);
-Usnap = zeros(lx,ly,n);
-Vsnap = zeros(lx,ly,n);
-Hsnap = zeros(lx,ly,n);
+firstCycle = 0;
+lastCycle = maxT;
+elapsed = 0;
+k = 1;
+if oneReport
+    if ~isempty(checkpoint)
+        % Resume before collision at the previous report. Recompute the
+        % moments there, but do not count its heat flux a second time.
+        history = checkpoint.history;
+        fIn = checkpoint.fIn;
+        gIn = checkpoint.gIn;
+        elapsed = checkpoint.runtime;
+        k = find(isnan(history.Fo),1);
+        firstCycle = samples(k-1);
+        Qhot = history.Qhot(k-1); QhotOld = Qhot;
+        Qcold = history.Qcold(k-1); QcoldOld = Qcold;
+    end
+    lastCycle = samples(k);
+else
+    front = zeros(lx,ly,n);        % liquid fraction snapshots for contours
+    Tsnap = zeros(lx,ly,n);
+    Usnap = zeros(lx,ly,n);
+    Vsnap = zeros(lx,ly,n);
+    Hsnap = zeros(lx,ly,n);
+end
 isStefan = p.Ra == 0 && p.Tcold == p.Tm;
 if isStefan
     lambda = fzero(@(z) sqrt(pi)*z.*exp(z.^2).*erf(z)-p.Ste,[0,10]);
@@ -122,11 +150,10 @@ if p.showPlots
     fig = figure('Name','PCM melting | D2Q9 TRT', ...
                  'Position',[70 60 960 760]);
 end
-k = 1;
 
 %% MAIN LOOP (TIME CYCLES)
 % Recover both fields at the same time level before either collision.
-for cycle = 0:maxT
+for cycle = firstCycle:lastCycle
     % 1. TOTAL ENTHALPY AND INTERFACE (brief, Eqs. 1-3)
     H = sum(gIn,1);
     fl = min(1,max(0,H./Lh));
@@ -177,11 +204,13 @@ for cycle = 0:maxT
             history.NuCold(k) = (Qcold-QcoldOld)*scale;
         end
         QhotOld = Qhot; QcoldOld = Qcold;
-        front(:,:,k) = reshape(fl,lx,ly);
-        Tsnap(:,:,k) = reshape(T,lx,ly);
-        Usnap(:,:,k) = reshape(ux,lx,ly);
-        Vsnap(:,:,k) = reshape(uy,lx,ly);
-        Hsnap(:,:,k) = reshape(H,lx,ly);
+        if ~oneReport
+            front(:,:,k) = reshape(fl,lx,ly);
+            Tsnap(:,:,k) = reshape(T,lx,ly);
+            Usnap(:,:,k) = reshape(ux,lx,ly);
+            Vsnap(:,:,k) = reshape(uy,lx,ly);
+            Hsnap(:,:,k) = reshape(H,lx,ly);
+        end
         if isStefan
             % Integral liquid depth equals s/L for a flat front. Only
             % compare before the analytical front reaches the right wall.
@@ -205,7 +234,7 @@ for cycle = 0:maxT
             showFields(fig,p,x,y,reshape(T,lx,ly),front(:,:,k), ...
                 reshape(ux,lx,ly),reshape(uy,lx,ly),front,history,k);
         end
-        if cycle == maxT, break; end
+        if cycle == lastCycle, break; end
         k = k+1;
     end
 
@@ -265,15 +294,7 @@ for cycle = 0:maxT
 end
 
 %% POSTPROCESSING
-result.TSnapshots = Tsnap;
-result.USnapshots = Usnap;
-result.VSnapshots = Vsnap;
-result.HSnapshots = Hsnap;
-
-result.runtime = toc(simulationTimer);
-
-fprintf('Runtime: %.2f seconds\n',result.runtime);
-
+result.runtime = elapsed + toc(simulationTimer);
 result.parameters = p;
 result.lattice = struct('alpha',alpha,'nu',nu,'gBeta',gBeta,'Lh',Lh, ...
     'tauF',[tauFp tauFm],'tauG',[1/wGp tauGm],'steps',maxT);
@@ -283,8 +304,17 @@ result.fl = reshape(fl,lx,ly);
 result.U = reshape(ux,lx,ly); result.V = reshape(uy,lx,ly);
 result.pressure = cs2.*(reshape(rhoBar,lx,ly)-rho_0);
 result.history = history;
-result.flSnapshots = front;          % (:,:,k) is at history.Fo(k)
 result.fIn = fIn; result.gIn = gIn;  % same time level as the final fields
+if lastCycle == maxT && max(history.MaMax)>0.1
+    warning('Maximum sampled Mach number exceeds 0.1. Reduce UffLimit.');
+end
+if oneReport, return; end
+result.flSnapshots = front;          % (:,:,k) is at history.Fo(k)
+result.TSnapshots = Tsnap;
+result.USnapshots = Usnap;
+result.VSnapshots = Vsnap;
+result.HSnapshots = Hsnap;
+fprintf('Runtime: %.2f seconds\n',result.runtime);
 
 %% SAVE SIMULATION RESULTS
 r = result;
@@ -297,9 +327,6 @@ save(filename,'r');
 fprintf('Results saved to %s\n',filename);
 
 %%
-if max(history.MaMax)>0.1
-    warning('Maximum sampled Mach number exceeds 0.1. Reduce UffLimit.');
-end
 if p.verbose && isStefan && isfinite(history.frontError(end))
     fprintf('Stefan s/L: computed %.6f, exact %.6f, error %+.3f%%, T RMSE/dT %.3g\n', ...
         history.meanFl(end),history.stefanFront(end), ...
